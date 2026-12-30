@@ -1,0 +1,247 @@
+import os
+from dotenv import load_dotenv
+from fastapi import FastAPI, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel
+from google import genai
+from rag import load_chunks, search_notes
+
+load_dotenv()
+
+api_key = os.getenv("GEMINI_API_KEY")
+if not api_key:
+    raise ValueError("GEMINI_API_KEY not found in .env file")
+
+client = genai.Client(api_key=api_key)
+
+app = FastAPI(title="Student Support AI Backend")
+
+# Allow the Next.js frontend (port 3000) to call this backend
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=False,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+# Load all PDF/TXT notes from the data folder when the server starts
+CHUNKS = load_chunks()
+
+
+class AskRequest(BaseModel):
+    question: str
+    subject: str = "General"
+
+
+@app.get("/")
+def home():
+    return {
+        "status": "ok",
+        "message": "Student Support AI Backend is running!",
+        "chunks_loaded": len(CHUNKS),
+    }
+
+
+@app.get("/notes")
+def list_notes():
+    sources = sorted(set(c["source"] for c in CHUNKS))
+    return {"files": sources, "total_chunks": len(CHUNKS)}
+
+
+@app.post("/ask")
+def ask_ai(req: AskRequest):
+    try:
+        matches = search_notes(req.question, CHUNKS, top_k=4)
+        sources = sorted(set(m["source"] for m in matches))
+
+        if matches:
+            context = "\n\n---\n\n".join(
+                f"[Source: {m['source']}]\n{m['text']}" for m in matches
+            )
+            prompt = (
+                f"You are a helpful B.Tech CSE (AKTU) student support tutor. "
+                f"Subject: {req.subject}.\n"
+                f"Use the study material below to answer the student's question clearly "
+                f"and step by step. If the material doesn't cover something, say so briefly "
+                f"and still give a clear textbook explanation.\n\n"
+                f"Study Material:\n{context}\n\n"
+                f"Student Question: {req.question}"
+            )
+        else:
+            prompt = (
+                f"You are a helpful B.Tech CSE (AKTU) student support tutor. "
+                f"Subject: {req.subject}. "
+                f"Answer clearly, simply, and step by step for a student.\n\n"
+                f"Student Question: {req.question}"
+            )
+
+        response = client.models.generate_content(
+            model="gemini-3.5-flash-lite",
+            contents=prompt,
+        )
+        save_chat(req.subject, req.question, response.text, sources)
+        return {"answer": response.text, "sources": sources}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+class ScoreItem(BaseModel):
+    topic: str
+    score: float
+    total: float
+
+
+class ReviewRequest(BaseModel):
+    subject: str = "General"
+    results: list[ScoreItem]
+
+
+@app.post("/review-result")
+def review_result(req: ReviewRequest):
+    try:
+        breakdown = []
+        for item in req.results:
+            pct = round((item.score / item.total) * 100, 1) if item.total > 0 else 0.0
+            if pct >= 75:
+                status = "Strong"
+            elif pct >= 50:
+                status = "Needs Practice"
+            else:
+                status = "High Priority"
+            breakdown.append(
+                {
+                    "topic": item.topic,
+                    "score": item.score,
+                    "total": item.total,
+                    "percentage": pct,
+                    "status": status,
+                }
+            )
+
+        summary_lines = "\n".join(
+            f"- {b['topic']}: {b['score']}/{b['total']} ({b['percentage']}%) — {b['status']}"
+            for b in breakdown
+        )
+
+        prompt = (
+            f"You are an academic mentor for a B.Tech CSE (AKTU) student. "
+            f"Subject: {req.subject}.\n"
+            f"Here are the student's latest quiz/test results:\n{summary_lines}\n\n"
+            f"Give a short, encouraging review (under 150 words) highlighting:\n"
+            f"1. Which areas to focus on first\n"
+            f"2. What to keep doing well\n"
+            f"3. A simple 3-step revision plan for the weak topics."
+        )
+
+        response = client.models.generate_content(
+            model="gemini-3.5-flash-lite",
+            contents=prompt,
+        )
+        for b in breakdown:
+         save_quiz(req.subject, b["topic"], b["score"], b["total"])
+        return {"breakdown": breakdown, "advice": response.text}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+import json
+import re
+
+
+class QuizRequest(BaseModel):
+    subject: str = "General"
+    topic: str = "Unit 1"
+    num_questions: int = 5
+
+
+@app.post("/generate-quiz")
+def generate_quiz(req: QuizRequest):
+    try:
+        matches = search_notes(f"{req.subject} {req.topic}", CHUNKS, top_k=4)
+        context = "\n\n".join(m["text"] for m in matches) if matches else ""
+
+        prompt = (
+            f"Create {req.num_questions} multiple-choice questions (MCQs) for a B.Tech CSE (AKTU) student.\n"
+            f"Subject: {req.subject}\nTopic: {req.topic}\n"
+        )
+        if context:
+            prompt += f"\nUse this study material:\n{context}\n"
+
+        prompt += (
+            "\nReturn ONLY a valid JSON array (no markdown fences, no extra text). "
+            "Each item must have exactly these keys:\n"
+            '  "question": string,\n'
+            '  "options": array of 4 short strings,\n'
+            '  "answer_index": integer (0, 1, 2, or 3),\n'
+            '  "explanation": short 1-sentence string\n'
+        )
+
+        response = client.models.generate_content(
+            model="gemini-3.5-flash-lite",
+            contents=prompt,
+        )
+        raw = response.text.strip()
+        raw = re.sub(r"^```(?:json)?\s*", "", raw)
+        raw = re.sub(r"\s*```$", "", raw)
+        questions = json.loads(raw)
+        return {"questions": questions}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+from fastapi import File, UploadFile
+from pathlib import Path
+import shutil
+
+DATA_DIR = Path(__file__).resolve().parent.parent / "data"
+
+@app.post("/upload-note")
+async def upload_note(file: UploadFile = File(...)):
+    if not file.filename or not file.filename.lower().endswith(".pdf"):
+        raise HTTPException(status_code=400, detail="Only PDF files are allowed.")
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    safe_name = Path(file.filename).name
+    dest = DATA_DIR / safe_name
+    with dest.open("wb") as buffer:
+        shutil.copyfileobj(file.file, buffer)
+        
+    from pypdf import PdfReader
+    reader = PdfReader(str(dest))
+    full_text = "\n".join((page.extract_text() or "") for page in reader.pages)
+    new_chunks = []
+    for i in range(0, len(full_text), 680):
+        piece = full_text[i:i + 800].strip()
+        if piece:
+            new_chunks.append({"source": safe_name, "text": piece})
+
+    global CHUNKS
+    CHUNKS = [c for c in CHUNKS if c.get("source") != safe_name] + new_chunks
+    sources = sorted(set(c["source"] for c in CHUNKS))
+    return {
+        "filename": safe_name,
+        "files": sources,
+        "total_chunks": len(CHUNKS),
+    }
+
+from db import init_db, save_quiz, get_quiz_history, save_chat, get_chat_history
+
+init_db()
+
+
+class SaveQuizRequest(BaseModel):
+    subject: str = "General"
+    topic: str
+    score: float
+    total: float
+
+
+@app.post("/history/quiz")
+def add_quiz_history(req: SaveQuizRequest):
+    save_quiz(req.subject, req.topic, req.score, req.total)
+    return {"status": "saved"}
+
+
+@app.get("/history")
+def read_history():
+    return {
+        "quizzes": get_quiz_history(20),
+        "chats": get_chat_history(20),
+    }
