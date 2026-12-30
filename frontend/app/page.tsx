@@ -945,6 +945,21 @@ export default function Home() {
           )}
         </main>
       </div>
+      <footer className="mt-8 border-t border-slate-200 bg-white">
+        <div className="mx-auto flex max-w-7xl flex-col items-center justify-between gap-2 px-4 py-4 text-xs text-slate-500 sm:flex-row sm:px-6">
+          <div className="flex flex-wrap items-center justify-center gap-4">
+            <span>Privacy Statement</span>
+            <span>•</span>
+            <span>Terms of Use</span>
+            <span>•</span>
+            <span>Version 1.0</span>
+          </div>
+          <p className="text-center sm:text-right">
+            Copyright © 2026 All rights reserved by{" "}
+            <span className="font-semibold text-slate-700">Sneha Rathore</span>
+          </p>
+        </div>
+      </footer>
     </div>
   );
 }
