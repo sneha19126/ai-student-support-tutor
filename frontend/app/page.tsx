@@ -538,9 +538,9 @@ export default function Home() {
               <button
                 key={tab.id}
                 onClick={() => { setActiveTab(tab.id); if (tab.id === "history" || tab.id === "admin") fetchHistory(); }}
-                className={`flex shrink-0 items-center gap-2 whitespace-nowrap lg:mb-1 lg:w-full ${
-                  activeTab === tab.id ? "bg-indigo-600 text-white shadow-sm" : "text-slate-700 hover:bg-slate-100"
-                }`}
+                className={`flex shrink-0 items-center gap-2 whitespace-nowrap rounded-full px-4 py-2 text-left text-xs font-semibold transition lg:mb-1 lg:w-full lg:rounded-xl lg:last:mb-0 ${
+                      activeTab === tab.id? "bg-slate-200 text-slate-900":"text-slate-600 hover:bg-slate-100"
+                  }`}
               >
                 <span>{tab.icon}</span><span>{tab.label}</span>
               </button>
