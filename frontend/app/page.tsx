@@ -26,9 +26,10 @@ const QUICK_PROMPTS = [
 
 type Tab = "chat" | "quiz" | "review" | "history" | "admin";
 type UserState = {
+  id: number | string;
+  username: string;
   role: "student" | "admin";
   name: string;
-  id: string;
   stream: string;
   year: string;
 };
@@ -42,19 +43,26 @@ type SavedChat = { id: number; subject: string; question: string; answer: string
 export default function Home() {
   // Auth state
   const [user, setUser] = useState<UserState | null>(null);
+  const [authChecked, setAuthChecked] = useState(false);
+  const [loginMode, setLoginMode] = useState<"login" | "signup">("login");
   const [loginRole, setLoginRole] = useState<"student" | "admin">("student");
-  const [loginName, setLoginName] = useState("");
-  const [loginId, setLoginId] = useState("");
-  const [loginStream, setLoginStream] = useState("B.Tech CSE");
-  const [loginYear, setLoginYear] = useState("3rd Year");
+  const [loginUsername, setLoginUsername] = useState("");
+  const [loginPassword, setLoginPassword] = useState("");
+  const [authLoading, setAuthLoading] = useState(false);
+  const [authError, setAuthError] = useState("");
+  const [usernameSuggestions, setUsernameSuggestions] = useState<string[]>([]);
   const [showProfileMenu, setShowProfileMenu] = useState(false);
+  const [profileName, setProfileName] = useState("");
+  const [profileStream, setProfileStream] = useState("");
+  const [profileYear, setProfileYear] = useState("3rd Year");
+  const [profileSaving, setProfileSaving] = useState(false);
+  const [profileMsg, setProfileMsg] = useState("");
 
   // App UI state
   const [activeTab, setActiveTab] = useState<Tab>("chat");
   const [subject, setSubject] = useState("General");
   const [backendOnline, setBackendOnline] = useState(false);
   const [legalModal, setLegalModal] = useState<"privacy" | "terms" | null>(null);
-  const [authChecked, setAuthChecked] = useState(false);
 
   // Notes state
   const [noteFiles, setNoteFiles] = useState<string[]>([]);
@@ -194,20 +202,76 @@ export default function Home() {
     return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
   }
 
-  function handleLogin(e: React.FormEvent) {
+  async function handleLogin(e: React.FormEvent) {
     e.preventDefault();
-    if (!loginName.trim() || !loginId.trim()) return;
-    const newUser: UserState = {
-      role: loginRole,
-      name: loginName.trim(),
-      id: loginId.trim(),
-      stream: loginRole === "admin" ? "Faculty / Admin" : loginStream,
-      year: loginRole === "admin" ? "Admin" : loginYear,
-    };
-    setUser(newUser);
-    localStorage.setItem("ai_tutor_user", JSON.stringify(newUser));
-    setActiveTab(loginRole === "admin" ? "admin" : "chat");
-    setShowProfileMenu(false);
+    if (!loginUsername.trim() || !loginPassword) return;
+    setAuthLoading(true);
+    setAuthError("");
+    setUsernameSuggestions([]);
+    try {
+      const endpoint = loginMode === "signup" ? "/auth/signup" : "/auth/login";
+      const res = await fetch(`${API_URL}${endpoint}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          username: loginUsername.trim(),
+          password: loginPassword,
+          role: loginRole,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        if (res.status === 409 && data.detail?.suggestions) {
+          setAuthError(data.detail.message || "Username already taken.");
+          setUsernameSuggestions(data.detail.suggestions);
+        } else {
+          setAuthError(typeof data.detail === "string" ? data.detail : "Authentication failed.");
+        }
+        return;
+      }
+      const loggedUser: UserState = data.user;
+      setUser(loggedUser);
+      setProfileName(loggedUser.name || "");
+      setProfileStream(loggedUser.stream || "B.Tech CSE");
+      setProfileYear(loggedUser.year || "3rd Year");
+      localStorage.setItem("ai_tutor_user", JSON.stringify(loggedUser));
+      setActiveTab(loggedUser.role === "admin" ? "admin" : "chat");
+      setShowProfileMenu(false);
+      setLoginPassword("");
+    } catch {
+      setAuthError("Could not reach backend. Please wait a moment and try again.");
+    } finally {
+      setAuthLoading(false);
+    }
+  }
+
+  async function handleSaveProfile(e: React.FormEvent) {
+    e.preventDefault();
+    if (!user) return;
+    setProfileSaving(true);
+    setProfileMsg("");
+    try {
+      const res = await fetch(`${API_URL}/auth/profile`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          username: user.username,
+          name: profileName.trim(),
+          stream: profileStream.trim(),
+          year: profileYear,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || "Could not save profile");
+      const updated: UserState = data.user;
+      setUser(updated);
+      localStorage.setItem("ai_tutor_user", JSON.stringify(updated));
+      setProfileMsg("Saved!");
+    } catch (err: unknown) {
+      setProfileMsg(err instanceof Error ? err.message : "Save failed");
+    } finally {
+      setProfileSaving(false);
+    }
   }
 
   function handleLogout() {
@@ -215,8 +279,10 @@ export default function Home() {
     localStorage.removeItem("ai_tutor_user");
     setShowProfileMenu(false);
     setTimerRunning(false);
-    setLoginName("");
-    setLoginId("");
+    setLoginUsername("");
+    setLoginPassword("");
+    setAuthError("");
+    setUsernameSuggestions([]);
   }
 
   function toggleUnit(unit: string) {
@@ -377,93 +443,124 @@ export default function Home() {
           <div className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-indigo-600 text-base font-bold text-white">
             AI
           </div>
-          <h1 className="text-center text-xl font-bold text-slate-900">AI Student Support Tutor</h1>
-          <p className="mt-1 text-center text-xs text-slate-500">Sign in to access your portal</p>
+          <h1 className="text-center text-xl font-bold text-slate-900">
+            AI Student Support Tutor
+          </h1>
+          <p className="mt-1 text-center text-xs text-slate-500">
+            {loginMode === "login"
+              ? "Sign in with your account"
+              : "Create a new student account"}
+          </p>
 
           <div className="mt-5 grid grid-cols-2 gap-2 rounded-xl bg-slate-100 p-1">
-            {(["student", "admin"] as const).map((r) => (
-              <button
-                key={r}
-                type="button"
-                onClick={() => setLoginRole(r)}
-                className={`rounded-lg py-2 text-xs font-semibold capitalize transition ${
-                  loginRole === r ? "bg-white text-indigo-600 shadow-sm" : "text-slate-600"
-                }`}
-              >
-                {r}
-              </button>
-            ))}
+            <button
+              type="button"
+              onClick={() => {
+                setLoginMode("login");
+                setAuthError("");
+                setUsernameSuggestions([]);
+              }}
+              className={`rounded-lg py-2 text-xs font-semibold transition ${
+                loginMode === "login"
+                  ? "bg-white text-indigo-600 shadow-sm"
+                  : "text-slate-600"
+              }`}
+            >
+              Login
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setLoginMode("signup");
+                setLoginRole("student");
+                setAuthError("");
+                setUsernameSuggestions([]);
+              }}
+              className={`rounded-lg py-2 text-xs font-semibold transition ${
+                loginMode === "signup"
+                  ? "bg-white text-indigo-600 shadow-sm"
+                  : "text-slate-600"
+              }`}
+            >
+              Sign Up
+            </button>
           </div>
 
           <form onSubmit={handleLogin} className="mt-4 space-y-3 text-slate-900">
             <div>
-              <label className="text-xs font-medium text-slate-700">Full Name</label>
-              <input
-                type="text"
-                required
-                value={loginName}
-                onChange={(e) => setLoginName(e.target.value)}
-                placeholder={loginRole === "admin" ? "Enter admin name" : "Enter your name"}
-                className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-sm outline-none focus:border-indigo-500"
-              />
-            </div>
-            <div>
               <label className="text-xs font-medium text-slate-700">
-                {loginRole === "admin" ? "Admin ID" : "Student ID / Roll No"}
+                Username
               </label>
               <input
                 type="text"
                 required
-                value={loginId}
-                onChange={(e) => setLoginId(e.target.value)}
-                placeholder={loginRole === "admin" ? "e.g., ADM-01" : "e.g., 23005401001"}
-                className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-sm outline-none focus:border-indigo-500"
+                value={loginUsername}
+                onChange={(e) => setLoginUsername(e.target.value)}
+                placeholder="Enter username"
+                className="mt-1 w-full rounded-xl border border-slate-300 bg-slate-50 px-3 py-2 text-sm text-slate-900 outline-none focus:border-indigo-500 focus:bg-white"
               />
             </div>
-            {loginRole === "student" && (
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="text-xs font-medium text-slate-700">Stream</label>
-                  <input
-                    type="text"
-                    value={loginStream}
-                    onChange={(e) => setLoginStream(e.target.value)}
-                    className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-sm outline-none focus:border-indigo-500"
-                  />
-                </div>
-                <div>
-                  <label className="text-xs font-medium text-slate-700">Year</label>
-                  <select
-                    value={loginYear}
-                    onChange={(e) => setLoginYear(e.target.value)}
-                    className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm outline-none focus:border-indigo-500"
-                  >
-                    <option>1st Year</option>
-                    <option>2nd Year</option>
-                    <option>3rd Year</option>
-                    <option>4th Year</option>
-                  </select>
-                </div>
+
+            <div>
+              <label className="text-xs font-medium text-slate-700">
+                Password
+              </label>
+              <input
+                type="password"
+                required
+                value={loginPassword}
+                onChange={(e) => setLoginPassword(e.target.value)}
+                placeholder="Enter password"
+                className="mt-1 w-full rounded-xl border border-slate-300 bg-slate-50 px-3 py-2 text-sm text-slate-900 outline-none focus:border-indigo-500 focus:bg-white"
+              />
+            </div>
+
+            {authError && (
+              <div className="rounded-xl bg-rose-50 p-3 text-xs text-rose-700">
+                <p className="font-medium">{authError}</p>
+                {usernameSuggestions.length > 0 && (
+                  <div className="mt-2 flex flex-wrap gap-1.5">
+                    {usernameSuggestions.map((s) => (
+                      <button
+                        key={s}
+                        type="button"
+                        onClick={() => {
+                          setLoginUsername(s);
+                          setAuthError("");
+                          setUsernameSuggestions([]);
+                        }}
+                        className="rounded-full bg-white px-2.5 py-1 text-[11px] font-semibold text-indigo-700 ring-1 ring-indigo-200 hover:bg-indigo-50"
+                      >
+                        {s}
+                      </button>
+                    ))}
+                  </div>
+                )}
               </div>
             )}
+
             <button
               type="submit"
-              className="mt-2 w-full rounded-xl bg-indigo-600 py-2.5 text-sm font-semibold text-white hover:bg-indigo-700"
+              disabled={authLoading}
+              className="mt-2 w-full rounded-xl bg-indigo-600 py-2.5 text-sm font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
             >
-              Login as {loginRole === "admin" ? "Admin" : "Student"}
+              {authLoading
+                ? "Please wait..."
+                : loginMode === "signup"
+                ? "Create Student Account"
+                : "Login"}
             </button>
           </form>
         </div>
       </div>
     );
   }
-
   const navItems: { id: Tab; label: string; icon: string }[] = [
     { id: "chat", label: "AI Tutor Chat", icon: "💬" },
     { id: "quiz", label: "Timed Practice Test", icon: "📝" },
     { id: "review", label: "Result Review", icon: "📊" },
     { id: "history", label: "Progress & History", icon: "🕒" },
-    ...(user.role === "admin" ? [{ id: "admin" as Tab, label: "Admin Portal", icon: "🛡️" }] : []),
+    ...(user?.role === "admin" ? [{ id: "admin" as Tab, label: "Admin Portal", icon: "🛡️" }] : []),
   ];
 
   return (
@@ -492,23 +589,78 @@ export default function Home() {
             <div className="relative">
               <button
                 type="button"
-                onClick={() => setShowProfileMenu((p) => !p)}
+                onClick={() => {
+                  setProfileName(user?.name || "");
+                  setProfileStream(user?.stream || "");
+                  setProfileYear(user?.year || "3rd Year");
+                  setProfileMsg("");
+                  setShowProfileMenu((p) => !p);
+                }}
                 className="flex h-9 w-9 items-center justify-center rounded-full bg-indigo-600 text-sm font-bold text-white hover:bg-indigo-700"
-                title="Account"
+                title={user?.name || user?.username}
               >
-                {user.name.charAt(0).toUpperCase()}
+                {(user?.name || user?.username || "U").charAt(0).toUpperCase()}
               </button>
+
               {showProfileMenu && (
-                <div className="absolute right-0 z-50 mt-2 w-60 rounded-xl border border-slate-200 bg-white p-3 shadow-lg">
-                  <div className="border-b border-slate-100 pb-2">
-                    <p className="text-sm font-bold text-slate-900">{user.name}</p>
-                    <p className="text-xs text-slate-500">{user.role === "admin" ? "Admin Portal" : "Student Account"}</p>
+                <div className="absolute right-0 z-50 mt-2 w-72 rounded-2xl border border-slate-200 bg-white p-4 shadow-xl">
+                  <div className="border-b border-slate-100 pb-2.5">
+                    <p className="text-sm font-bold text-slate-900">
+                      {user?.name || "Add your name below"}
+                    </p>
+                    <p className="text-[11px] text-slate-500">
+                      {user?.role === "admin" ? "Admin Portal" : "Student Account"}
+                    </p>
                   </div>
-                  <div className="mt-2 space-y-1 text-xs text-slate-600">
-                    <p><span className="font-semibold text-slate-700">ID:</span> {user.id}</p>
-                    <p><span className="font-semibold text-slate-700">Stream:</span> {user.stream}</p>
-                    <p><span className="font-semibold text-slate-700">Year:</span> {user.year}</p>
-                  </div>
+
+                  <form onSubmit={handleSaveProfile} className="mt-3 space-y-2 text-xs text-slate-900">
+                    <div>
+                      <label className="font-semibold text-slate-600">Full Name</label>
+                      <input
+                        type="text"
+                        value={profileName}
+                        onChange={(e) => setProfileName(e.target.value)}
+                        placeholder="Enter your full name"
+                        className="mt-0.5 w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs text-slate-900 outline-none focus:border-indigo-500"
+                      />
+                    </div>
+                    <div>
+                      <label className="font-semibold text-slate-600">Stream</label>
+                      <input
+                        type="text"
+                        value={profileStream}
+                        onChange={(e) => setProfileStream(e.target.value)}
+                        placeholder="e.g., B.Tech CSE"
+                        className="mt-0.5 w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs text-slate-900 outline-none focus:border-indigo-500"
+                      />
+                    </div>
+                    <div>
+                      <label className="font-semibold text-slate-600">Year</label>
+                      <select
+                        value={profileYear}
+                        onChange={(e) => setProfileYear(e.target.value)}
+                        className="mt-0.5 w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs text-slate-900 outline-none focus:border-indigo-500"
+                      >
+                        <option>1st Year</option>
+                        <option>2nd Year</option>
+                        <option>3rd Year</option>
+                        <option>4th Year</option>
+                      </select>
+                    </div>
+                    <div className="flex items-center justify-between pt-1">
+                      <button
+                        type="submit"
+                        disabled={profileSaving}
+                        className="rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
+                      >
+                        {profileSaving ? "Saving..." : "Save Profile"}
+                      </button>
+                      {profileMsg && (
+                        <span className="text-[11px] font-medium text-emerald-600">{profileMsg}</span>
+                      )}
+                    </div>
+                  </form>
+
                   <button
                     type="button"
                     onClick={handleLogout}
@@ -745,7 +897,7 @@ export default function Home() {
             <div className="space-y-5">
               {activeTab === "admin" && (
                 <div className="rounded-2xl border border-indigo-200 bg-indigo-50 p-4 text-xs text-indigo-900">
-                  <strong>Admin Portal Access:</strong> Logged in as <strong>{user.name}</strong> ({user.id}). Viewing all student attempts, marks, and AI Tutor logs (read-only view for students).
+                  <strong>Admin Portal Access:</strong> Logged in as <strong>{user?.name}</strong> ({user?.id}). Viewing all student attempts, marks, and AI Tutor logs (read-only view for students).
                 </div>
               )}
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">

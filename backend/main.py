@@ -245,3 +245,65 @@ def read_history():
         "quizzes": get_quiz_history(20),
         "chats": get_chat_history(20),
     }
+
+from db import register_user, login_user, update_user_profile
+
+
+class AuthRequest(BaseModel):
+    username: str
+    password: str
+    role: str = "student"
+
+
+class ProfileUpdateRequest(BaseModel):
+    username: str
+    name: str
+    stream: str
+    year: str
+
+
+@app.post("/auth/signup")
+def signup(req: AuthRequest):
+    if len(req.username.strip()) < 3:
+        raise HTTPException(status_code=400, detail="Username must be at least 3 characters.")
+    if len(req.password) < 4:
+        raise HTTPException(status_code=400, detail="Password must be at least 4 characters.")
+    result = register_user(req.username, req.password, "student")
+    if "error" in result:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "message": "That username is already taken. Try one of these:",
+                "suggestions": result["suggestions"],
+            },
+        )
+    return {"user": result}
+
+
+import os
+
+
+@app.post("/auth/login")
+def login(req: AuthRequest):
+    admin_user = os.getenv("ADMIN_USERNAME", "").strip()
+    admin_pass = os.getenv("ADMIN_PASSWORD", "")
+    if (
+        admin_user
+        and admin_pass
+        and req.username.strip() == admin_user
+        and req.password == admin_pass
+    ):
+        return {
+            "user": {
+                "id": 0,
+                "username": admin_user,
+                "role": "admin",
+                "name": "Admin",
+                "stream": "Faculty / Admin",
+                "year": "Admin",
+            }
+        }
+    user = login_user(req.username, req.password)
+    if not user:
+        raise HTTPException(status_code=401, detail="Invalid username or password.")
+    return {"user": user}
