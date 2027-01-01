@@ -14,6 +14,29 @@ if not api_key:
 
 client = genai.Client(api_key=api_key)
 
+from groq import Groq
+def ask_groq(prompt: str) -> str:
+    groq_key = os.getenv("GROQ_API_KEY", "").strip()
+    if not groq_key:
+        raise RuntimeError("GROQ_API_KEY is missing")
+    groq_client = Groq(api_key=groq_key)
+    res = groq_client.chat.completions.create(
+        model="openai/gpt-oss-120b",
+        messages=[{"role": "user", "content": prompt}],
+    )
+    return res.choices[0].message.content or ""
+
+def generate_with_fallback(prompt: str) -> str:
+    try:
+        res = client.models.generate_content(
+            model="gemini-3.5-flash-lite",
+            contents=prompt,
+        )
+        return res.text or ""
+    except Exception as gemini_err:
+        print("Gemini failed, switching to Groq:", gemini_err)
+        return ask_groq(prompt)
+
 app = FastAPI(title="Student Support AI Backend")
 
 # Allow the Next.js frontend (port 3000) to call this backend
@@ -76,12 +99,10 @@ def ask_ai(req: AskRequest):
                 f"Student Question: {req.question}"
             )
 
-        response = client.models.generate_content(
-            model="gemini-3.5-flash-lite",
-            contents=prompt,
-        )
-        save_chat(req.subject, req.question, response.text, sources)
-        return {"answer": response.text, "sources": sources}
+        answer = generate_with_fallback(prompt)
+        save_chat(req.subject, req.question, answer, sources)
+        return {"answer": answer, "sources": sources}
+
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -133,13 +154,10 @@ def review_result(req: ReviewRequest):
             f"3. A simple 3-step revision plan for the weak topics."
         )
 
-        response = client.models.generate_content(
-            model="gemini-3.5-flash-lite",
-            contents=prompt,
-        )
+        advice = generate_with_fallback(prompt)
         for b in breakdown:
-         save_quiz(req.subject, b["topic"], b["score"], b["total"])
-        return {"breakdown": breakdown, "advice": response.text}
+            save_quiz(req.subject, b["topic"], b["score"], b["total"])
+        return {"breakdown": breakdown, "advice": advice}
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -175,11 +193,7 @@ def generate_quiz(req: QuizRequest):
             '  "explanation": short 1-sentence string\n'
         )
 
-        response = client.models.generate_content(
-            model="gemini-3.5-flash-lite",
-            contents=prompt,
-        )
-        raw = response.text.strip()
+        raw = generate_with_fallback(prompt).strip()
         raw = re.sub(r"^```(?:json)?\s*", "", raw)
         raw = re.sub(r"\s*```$", "", raw)
         questions = json.loads(raw)
@@ -221,8 +235,20 @@ async def upload_note(file: UploadFile = File(...)):
         "total_chunks": len(CHUNKS),
     }
 
-from db import init_db, save_quiz, get_quiz_history, save_chat, get_chat_history
-
+from db import (
+    init_db,
+    register_user,
+    login_user,
+    update_user_profile,
+    save_quiz,
+    get_quiz_history,
+    save_chat,
+    get_chat_history,
+    save_quiz_for_user,
+    save_chat_for_user,
+    get_user_history,
+    get_admin_overview,
+)
 init_db()
 
 
@@ -231,22 +257,30 @@ class SaveQuizRequest(BaseModel):
     topic: str
     score: float
     total: float
-
+    username: str = ""
 
 @app.post("/history/quiz")
 def add_quiz_history(req: SaveQuizRequest):
-    save_quiz(req.subject, req.topic, req.score, req.total)
+    if req.username:
+        save_quiz_for_user(req.username, req.subject, req.topic, req.score, req.total)
+    else:
+        save_quiz(req.subject, req.topic, req.score, req.total)
     return {"status": "saved"}
 
-
 @app.get("/history")
-def read_history():
+def read_history(username: str = ""):
+    if username:
+        return get_user_history(username)
     return {
         "quizzes": get_quiz_history(20),
         "chats": get_chat_history(20),
     }
 
-from db import register_user, login_user, update_user_profile
+@app.get("/admin/overview")
+def admin_overview():
+    return get_admin_overview()
+
+
 
 
 class AuthRequest(BaseModel):
@@ -285,8 +319,10 @@ import os
 
 @app.post("/auth/login")
 def login(req: AuthRequest):
+    from dotenv import load_dotenv
+    load_dotenv()
     admin_user = os.getenv("ADMIN_USERNAME", "").strip()
-    admin_pass = os.getenv("ADMIN_PASSWORD", "")
+    admin_pass = os.getenv("ADMIN_PASSWORD", "").strip()
     if (
         admin_user
         and admin_pass

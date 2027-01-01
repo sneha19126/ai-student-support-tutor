@@ -1,9 +1,10 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:8000";
+
 
 const SUBJECTS = [
   "General",
@@ -108,6 +109,18 @@ export default function Home() {
   const [savedQuizzes, setSavedQuizzes] = useState<SavedQuiz[]>([]);
   const [savedChats, setSavedChats] = useState<SavedChat[]>([]);
   const [historyLoading, setHistoryLoading] = useState(false);
+  const [adminOverview, setAdminOverview] = useState<{
+    total_students: number;
+    students: {
+      username: string;
+      name: string;
+      stream: string;
+      year: string;
+      quizzes_taken: number;
+      avg_score: number;
+    }[];
+  } | null>(null);
+
 
   async function fetchNotes() {
     try {
@@ -128,11 +141,21 @@ export default function Home() {
   async function fetchHistory() {
     setHistoryLoading(true);
     try {
-      const res = await fetch(`${API_URL}/history`);
+      const query =
+        user && user.role !== "admin"
+          ? `?username=${encodeURIComponent(user.username)}`
+          : "";
+      const res = await fetch(`${API_URL}/history${query}`);
       if (res.ok) {
         const data = await res.json();
         setSavedQuizzes(data.quizzes || []);
         setSavedChats(data.chats || []);
+        if (user?.role === "admin") {
+          const adminRes = await fetch(`${API_URL}/admin/overview`);
+          if (adminRes.ok) {
+            setAdminOverview(await adminRes.json());
+          }
+        }
       }
     } catch {
       // ignore offline
@@ -156,6 +179,23 @@ export default function Home() {
     fetchNotes();
     fetchHistory();
   }, []);
+  useEffect(() => {
+    if (user?.role === "admin" && activeTab === "admin") {
+      fetch(`${API_URL}/admin/overview`)
+        .then((res) => (res.ok ? res.json() : null))
+        .then((data) => {
+          if (data) setAdminOverview(data);
+        })
+        .catch(() => {});
+    }
+  }, [user, activeTab]);
+  const chatContainerRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (activeTab === "chat" && chatContainerRef.current) {
+      chatContainerRef.current.scrollTop = chatContainerRef.current.scrollHeight;
+    }
+  }, [messages, chatLoading, activeTab]);
 
   const quizScore = quizQuestions.reduce(
     (acc, q, i) => (selectedAnswers[i] === q.answer_index ? acc + 1 : acc),
@@ -172,8 +212,9 @@ export default function Home() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          username: user?.username || "",
           subject: quizSubject,
-          topic: `${label}${user ? ` (${user.name} - ${user.id})` : ""}`,
+          topic: `${label}${user ? ` (${user.name || user.username})` : ""}`,
           score: quizScore,
           total: quizQuestions.length,
         }),
@@ -730,12 +771,12 @@ export default function Home() {
         <main className="order-1 lg:order-2 lg:col-span-9">
           {/* CHAT */}
           {activeTab === "chat" && (
-            <div className="flex h-[68vh] flex-col rounded-2xl lg:h-[75vh] border border-slate-200 bg-white shadow-sm">
+            <div className="flex h-[calc(100vh-150px)] overflow-hidden flex-col rounded-2xl lg:h-[75vh] border border-slate-200 bg-white shadow-sm">
               <div className="border-b border-slate-100 px-5 py-3">
                 <h2 className="text-sm font-bold">AI Tutor Chat</h2>
                 <p className="text-[11px] text-slate-500">Subject: <span className="font-semibold text-indigo-600">{subject}</span></p>
               </div>
-              <div className="flex-1 space-y-4 overflow-y-auto p-5">
+              <div ref={chatContainerRef} className="flex-1 space-y-4 overflow-y-auto p-5">
                 {messages.map((m, i) => (
                   <div key={i} className={`flex ${m.role === "user" ? "justify-end" : "justify-start"}`}>
                     <div className={`max-w-2xl rounded-2xl px-4 py-3 text-sm ${m.role === "user" ? "bg-indigo-600 text-white" : "border border-slate-200 bg-slate-50 text-slate-800"}`}>
@@ -748,7 +789,7 @@ export default function Home() {
                     </div>
                   </div>
                 ))}
-                {chatLoading && <div className="text-xs text-slate-500">Thinking from your notes...</div>}
+                {chatLoading && <div className="text-xs text-slate-500">Thinking...</div>}
               </div>
               <form onSubmit={(e) => { e.preventDefault(); sendMessage(); }} 
               className="flex gap-2 border-t border-slate-100 p-2.5 sm:p-3">
@@ -897,7 +938,7 @@ export default function Home() {
             <div className="space-y-5">
               {activeTab === "admin" && (
                 <div className="rounded-2xl border border-indigo-200 bg-indigo-50 p-4 text-xs text-indigo-900">
-                  <strong>Admin Portal Access:</strong> Logged in as <strong>{user?.name}</strong> ({user?.id}). Viewing all student attempts, marks, and AI Tutor logs (read-only view for students).
+                  <strong>Admin Portal Access:</strong> Logged in as <strong>{user?.name}</strong> ({user?.username}). Viewing all student attempts, marks, and AI Tutor logs (read-only view for students).
                 </div>
               )}
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
@@ -905,6 +946,51 @@ export default function Home() {
                 <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm"><p className="text-[11px] font-semibold uppercase text-slate-500">Average Score</p><p className="mt-1 text-3xl font-bold text-indigo-600">{avgScore}%</p></div>
                 <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm"><p className="text-[11px] font-semibold uppercase text-slate-500">Saved Tutor Q&amp;As</p><p className="mt-1 text-3xl font-bold text-emerald-600">{savedChats.length}</p></div>
               </div>
+              {activeTab === "admin" && adminOverview && (
+              <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+                <div className="mb-3 flex items-center justify-between">
+                  <h2 className="text-sm font-bold">
+                    Registered Students ({adminOverview.total_students})
+                  </h2>
+                  <button
+                    onClick={fetchHistory}
+                    className="rounded-lg bg-slate-100 px-3 py-1 text-[11px] font-semibold"
+                  >
+                    {historyLoading ? "Refreshing..." : "Refresh"}
+                  </button>
+                </div>
+                {adminOverview.students.length === 0 ? (
+                  <p className="text-xs text-slate-500">No students registered yet.</p>
+                ) : (
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left text-xs">
+                      <thead>
+                        <tr className="border-b text-[11px] text-slate-500">
+                          <th className="pb-2">Name</th>
+                          <th className="pb-2">Username</th>
+                          <th className="pb-2">Stream / Year</th>
+                          <th className="pb-2">Quizzes</th>
+                          <th className="pb-2">Avg Score</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {adminOverview.students.map((st) => (
+                          <tr key={st.username}>
+                            <td className="py-2 font-medium">{st.name || "—"}</td>
+                            <td className="py-2 text-slate-500">{st.username}</td>
+                            <td className="py-2 text-slate-500">
+                              {[st.stream, st.year].filter(Boolean).join(" • ") || "—"}
+                            </td>
+                            <td className="py-2 font-semibold">{st.quizzes_taken}</td>
+                            <td className="py-2 font-bold text-indigo-600">{st.avg_score}%</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+            )}
               <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
                 <div className="mb-3 flex items-center justify-between">
                   <h2 className="text-sm font-bold">{activeTab === "admin" ? "All Student Test Sheets & Marks" : "Recent Test History"}</h2>
